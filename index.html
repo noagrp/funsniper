@@ -138,7 +138,13 @@ let wave=1,score=0,shots=0,hits=0,wind=0,messageTimer=0,waveDelay=0,hp=100,ammo=
 let player={x:0,z:0,yaw:0,pitch:0,y:0,vy:0,crouch:false};
 let move={x:0,z:0},keys={},lookPointer=null,joyPointer=null;
 let targets=[],particles=[],shotFX=[],visibleCover=[];
-let sway={x:0,y:0},recoil=0,terrainTilt=0;
+let sway={x:0,y:0},recoil=0,terrainTilt=0,heavyShake=0;
+const SLIME_TYPES=[
+ {name:'GREEN',speed:1,size:1,hp:1,damage:4,range:11,duration:.72,cooldown:1.35,lift:1.25,bonus:0},
+ {name:'BLUE',speed:1.4,size:.85,hp:1,damage:3,range:9,duration:.52,cooldown:1.05,lift:.85,bonus:0},
+ {name:'PINK',speed:.75,size:1.35,hp:2,damage:8,range:11,duration:.95,cooldown:1.65,lift:1.65,bonus:50},
+ {name:'GOLD',speed:1.2,size:.95,hp:1,damage:6,range:15,duration:.60,cooldown:1.25,lift:1.5,bonus:150}
+];
 let worldTime=.30;
 let ambientLeaves=[];
 let openedChests=new Set();
@@ -170,7 +176,7 @@ function updateUI(){
 }
 function reset(){
  wave=1;score=0;shots=0;hits=0;waveDelay=0;hp=100;ammo=12;openedChests=new Set();player={x:0,z:0,yaw:0,pitch:0,y:0,vy:0,crouch:false};targets=[];particles=[];shotFX=[];
- terrainTilt=0;scoped=false;ui.scope.classList.remove('active');ui.mScope.classList.remove('active');startWave();updateUI();
+ terrainTilt=0;heavyShake=0;scoped=false;ui.scope.classList.remove('active');ui.mScope.classList.remove('active');startWave();updateUI();
 }
 function featureKey(ix,iz,k){return ix+','+iz+','+k}
 function nearbyWorldFeatures(){
@@ -210,7 +216,7 @@ function startWave(){
  wind=rand(-windLimit,windLimit);if(Math.abs(wind)<.2)wind=0;
  targets=[];
  for(let i=0;i<count;i++){
-   const type=Math.floor(rand(0,4));
+   const roll=Math.random(),type=roll<.45?0:roll<.75?1:roll<.95?2:3;
    let x,z,dist;
    const ang=rand(-1.15,1.15)+player.yaw;dist=rand(85+wave*3,155+wave*6);
    x=player.x+Math.sin(ang)*dist;z=player.z+Math.cos(ang)*dist;
@@ -224,7 +230,7 @@ function startWave(){
    if(!validSlimeSpawn(x,z)){i--;continue}
 
    targets.push({x,z,distance:dist,phase:rand(0,Math.PI*2),speed:rand(.22,.55)+wave*.025,
-     amp:rand(4,12),alive:true,type,attackCooldown:rand(.4,1.5),hop:rand(0,6.28),facing:0,moveAmount:0});
+     amp:rand(4,12),alive:true,type,hp:SLIME_TYPES[type].hp,attackCooldown:rand(.4,1.5),hop:rand(0,6.28),facing:0,moveAmount:0});
  }
  setMessage('WAVE '+wave,850);
 }
@@ -551,62 +557,65 @@ function drawWorldScene(now,dt){
  for(const t of targets){
    if(!t.alive)continue;
 
-   // Persistent pursuit: approach the player from any direction, steering
-   // around obstacles rather than only catching up when far away.
+   const stats=SLIME_TYPES[t.type];
    const dx=player.x-t.x,dz=player.z-t.z;
    const dist=Math.hypot(dx,dz);
    const previousX=t.x,previousZ=t.z;
    if(running&&dist>7.5&&!t.attackTime){
-     const pace=(17+Math.min(wave,15)*.65+t.speed*5);
+     const pace=(17+Math.min(wave,15)*.65+t.speed*5)*stats.speed;
      const step=Math.min(Math.max(0,dist-7),pace*dt);
      const heading=Math.atan2(dx,dz);
-     const angles=[0,.45,-.45,.95,-.95,1.5,-1.5,Math.PI];
-     for(const turn of angles){
-       const angle=heading+turn;
-       const nx=t.x+Math.sin(angle)*step,nz=t.z+Math.cos(angle)*step;
-       if(!worldObjectBlocked(nx,nz,2.0)){
-         t.x=nx;t.z=nz;break;
-       }
+     for(const turn of [0,.45,-.45,.95,-.95,1.5,-1.5,Math.PI]){
+       const angle=heading+turn,nx=t.x+Math.sin(angle)*step,nz=t.z+Math.cos(angle)*step;
+       if(!worldObjectBlocked(nx,nz,2.0)){t.x=nx;t.z=nz;break;}
      }
    }
    t.moveAmount=Math.hypot(t.x-previousX,t.z-previousZ)/Math.max(dt,.001);
    if(t.moveAmount>.1)t.facing=Math.atan2(t.x-previousX,t.z-previousZ);
-   t.hop+=dt*(t.moveAmount>.1?5:1.5);
-   t.attackCooldown-=dt;
-   if(running&&hp>0&&!t.attackTime&&dist<11&&t.attackCooldown<=0){
-      t.attackTime=.001;t.attackX=player.x;t.attackZ=player.z;t.attackHit=false;
-   }
-   if(running&&t.attackTime){
-      t.attackTime+=dt;
-      if(t.attackTime>=.38&&!t.attackHit){
-        t.attackHit=true;
-        if(dist<11&&Math.hypot(player.x-t.attackX,player.z-t.attackZ)<5&&hp>0){
-     const damage=4+Math.min(8,Math.floor(wave/2));
-     hp=Math.max(0,hp-damage);
-     
-     setMessage('SLIME ATTACK  -'+damage+' HP',550);
-     updateUI();
-     if(hp<=0){
-       running=false;
-       ui.start.style.display='grid';
-       ui.start.querySelector('h1').textContent='GAME OVER';
-       ui.start.querySelector('.sub').textContent='Score '+score+' · Wave '+wave;
-       ui.play.textContent='RESTART HUNT';
-       if(document.pointerLockElement)document.exitPointerLock();
+   t.hop+=dt*(t.moveAmount>.1?5:1.5)*stats.speed;
+   if(running){
+     t.attackCooldown-=dt;
+     if(hp>0&&!t.attackTime&&dist<stats.range&&t.attackCooldown<=0){
+       t.attackTime=.001;t.attackX=player.x;t.attackZ=player.z;t.attackHit=false;
+       t.facing=Math.atan2(dx,dz);
      }
+     if(t.attackTime)t.attackTime+=dt;
    }
-      }
-      }
-      if(t.attackTime>=.72){t.attackTime=0;t.attackCooldown=1.35+rand(0,.55);}
-   const leap=t.attackTime?Math.max(0,1-Math.abs(t.attackTime-.38)/.22):0;
+   const progress=t.attackTime?t.attackTime/stats.duration:0;
+   const leap=t.attackTime?Math.max(0,1-Math.abs(progress-.53)/.30):0;
    const ax=(t.attackX??t.x)-t.x,az=(t.attackZ??t.z)-t.z;
    const ad=Math.hypot(ax,az),reach=leap*Math.max(0,ad-3.2)/Math.max(ad,.001);
    const w={x:t.x+ax*reach,z:t.z+az*reach};
-   if(worldObjectBlocked(w.x,w.z,1)){w.x=t.x;w.z=t.z;}
+   let blocked=false;
+   if(t.attackTime){
+     for(let q=.2;q<=1.01;q+=.2){
+       if(worldObjectBlocked(t.x+(w.x-t.x)*q,t.z+(w.z-t.z)*q,1)){blocked=true;break;}
+     }
+     if(blocked){w.x=t.x;w.z=t.z;}
+   }
+   if(running&&t.attackTime&&progress>=.53&&!t.attackHit){
+     t.attackHit=true;
+     if(!blocked&&Math.hypot(player.x-w.x,player.z-w.z)<5&&hp>0){
+       const damage=stats.damage+Math.min(8,Math.floor(wave/2));
+       hp=Math.max(0,hp-damage);
+       if(t.type===2)heavyShake=.24;
+       setMessage(stats.name+' SLIME  -'+damage+' HP',550);
+       updateUI();
+       if(hp<=0){
+         running=false;
+         ui.start.style.display='grid';
+         ui.start.querySelector('h1').textContent='GAME OVER';
+         ui.start.querySelector('.sub').textContent='Score '+score+' · Wave '+wave;
+         ui.play.textContent='RESTART HUNT';
+         if(document.pointerLockElement)document.exitPointerLock();
+       }
+     }
+   }
+   if(progress>=1){t.attackTime=0;t.attackCooldown=stats.cooldown+rand(0,.55);}
    t.sx=null;t.sy=null;
    
    const ground=terrainHeight(w.x,w.z);
-   const targetHeight=ground+.55+leap*1.25;
+   const targetHeight=ground+.55*stats.size+(blocked?0:leap*stats.lift);
    if(terrainBlocksView(w.x,w.z,targetHeight))continue;
 
    const p=project(w.x,w.z,targetHeight);
@@ -671,20 +680,21 @@ function drawWorldScene(now,dt){
      ctx.fillStyle='#53634d';
      ctx.beginPath();ctx.ellipse(p.x-s*.10,rockY-s*.20,s*.38,s*.22,-.15,Math.PI,Math.PI*2);ctx.fill();
    }else if(item.kind==='slime'){
-     const t=item.t,s=slimeSize(p);t.ss=s;
+     const t=item.t,stats=SLIME_TYPES[t.type],s=slimeSize(p)*stats.size;t.ss=s;
      ctx.save();
 
      // Slime contact shadow stays on the terrain.
      ctx.fillStyle='rgba(0,0,0,.22)';
      const shadow=project(t.x,t.z,terrainHeight(t.x,t.z)+.55);
-      if(shadow){const ss=slimeSize(shadow);ctx.beginPath();ctx.ellipse(shadow.x,shadow.y+ss*.025,ss*.48,ss*.12,0,0,Math.PI*2);ctx.fill();}
+      if(shadow){const ss=slimeSize(shadow)*stats.size;ctx.beginPath();ctx.ellipse(shadow.x,shadow.y+ss*.025,ss*.48,ss*.12,0,0,Math.PI*2);ctx.fill();}
 
      // Animated hop and squash/stretch communicate forward locomotion.
      // The shadow stays grounded while the body lifts off the terrain.
      const moving=t.moveAmount>.1;
      const pulse=Math.sin(t.hop);
      const lift=0; // Slimes slide over terrain rather than bouncing in place.
-     const squash=t.attackTime?(t.attackTime<.16?.22*Math.sin(t.attackTime/.16*Math.PI/2):-.14*Math.max(0,1-Math.abs(t.attackTime-.38)/.22)):(moving?pulse*.035:Math.sin(t.hop)*.012);
+     const progress=t.attackTime/stats.duration||0;
+     const squash=t.attackTime?(progress<.23?.22*Math.sin(progress/.23*Math.PI/2):-.14*Math.max(0,1-Math.abs(progress-.53)/.30)):(moving?pulse*.035:Math.sin(t.hop)*.012);
      const relative=Math.sin(t.facing-player.yaw);
      ctx.translate(p.x+relative*s*.045,p.y+s*.025-lift);
      ctx.rotate(moving?relative*.055:Math.sin(t.hop)*.012);
@@ -693,6 +703,7 @@ function drawWorldScene(now,dt){
      const g=ctx.createRadialGradient(-s*.18,-s*.34,s*.05,0,-s*.2,s*.75);g.addColorStop(0,cols[0]);g.addColorStop(1,cols[1]);
      ctx.fillStyle=g;ctx.beginPath();ctx.moveTo(-s*.48,0);ctx.bezierCurveTo(-s*.5,-s*.24,-s*.35,-s*.60,0,-s*.63);ctx.bezierCurveTo(s*.35,-s*.60,s*.5,-s*.24,s*.48,0);ctx.quadraticCurveTo(s*.28,s*.14,0,s*.10);ctx.quadraticCurveTo(-s*.28,s*.14,-s*.48,0);ctx.fill();
      if(s>13){ctx.fillStyle='#17201b';ctx.beginPath();ctx.arc(-s*.16,-s*.27,Math.max(1.1,s*.045),0,Math.PI*2);ctx.arc(s*.16,-s*.27,Math.max(1.1,s*.045),0,Math.PI*2);ctx.fill()}
+     if(t.hp<stats.hp&&s>13){ctx.fillStyle='rgba(255,255,255,.85)';ctx.fillRect(-s*.20,-s*.78,s*.40,Math.max(2,s*.035));ctx.fillStyle='#e84b58';ctx.fillRect(-s*.20,-s*.78,s*.40*t.hp/stats.hp,Math.max(2,s*.035));}
      ctx.restore();
    }
  }
@@ -792,14 +803,18 @@ function shoot(){
  let hit=null;
  for(const t of targets){
    if(!t.alive||t.sx==null)continue;const s=t.ss||8,dx=(impact.x-t.sx)/(s*.5),dy=(impact.y-(t.sy-s*.26))/(s*.44);
-   if(dx*dx+dy*dy<=1){hit=t;break}
+   if(dx*dx+dy*dy<=1&&(!hit||t.forward<hit.forward)){hit=t;}
  }
  const blocked=hit&&coverBlocks(impact.x,impact.y,hit.forward);
  if(blocked){shotFX.push({x:impact.x,y:impact.y,t:performance.now(),hit:false});setMessage('BLOCKED',380);hit=null}
  if(hit){
-   hit.alive=false;hits++;const points=100+Math.max(0,Math.round((hit.currentDistance-150)*.6))+wave*10;score+=points;
-   burst(hit.sx,hit.sy-hit.ss*.25,hit.type);shotFX.push({x:impact.x,y:impact.y,t:performance.now(),hit:true});setMessage('HIT  +'+points,450);
-   if(targets.every(t=>!t.alive))waveDelay=950;
+   hit.hp--;hits++;
+   burst(hit.sx,hit.sy-hit.ss*.25,hit.type);shotFX.push({x:impact.x,y:impact.y,t:performance.now(),hit:true});
+   if(hit.hp<=0){
+     hit.alive=false;const points=100+Math.max(0,Math.round((hit.currentDistance-150)*.6))+wave*10+SLIME_TYPES[hit.type].bonus;score+=points;
+     setMessage(SLIME_TYPES[hit.type].name+' SLIME  +'+points,450);
+     if(targets.every(t=>!t.alive))waveDelay=950;
+   }else{setMessage('HIT — '+hit.hp+' HP LEFT',450);}
  }else if(!blocked){shotFX.push({x:impact.x,y:impact.y,t:performance.now(),hit:false});setMessage('MISS',300)}
  updateUI();
 }
@@ -952,7 +967,9 @@ function updateMovement(dt){
 function tick(now){
  const dt=Math.min((now-last)/1000,.035);last=now;
  if(running){updateMovement(dt);worldTime=(worldTime+dt/180)%1}
- drawSky(now);drawHills();drawGroundGrid();drawWorldScene(now,dt);drawAmbient(now);
+ heavyShake=Math.max(0,heavyShake-dt);
+ ctx.save();if(heavyShake>0){ctx.translate(Math.sin(now*.08)*heavyShake*22,Math.cos(now*.06)*heavyShake*16);}
+ drawSky(now);drawHills();drawGroundGrid();drawWorldScene(now,dt);drawAmbient(now);ctx.restore();
 
  if(scoped){sway.x=Math.sin(now*.0013)*1.05+Math.sin(now*.00061)*.65;sway.y=Math.cos(now*.0011)*.9;recoil*=.82}
  else{sway.x=Math.sin(now*.0011)*.3;sway.y=Math.cos(now*.001)*.25;recoil*=.7}
