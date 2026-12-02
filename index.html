@@ -556,7 +556,7 @@ function drawWorldScene(now,dt){
    const dx=player.x-t.x,dz=player.z-t.z;
    const dist=Math.hypot(dx,dz);
    const previousX=t.x,previousZ=t.z;
-   if(dist>7.5){
+   if(running&&dist>7.5&&!t.attackTime){
      const pace=(17+Math.min(wave,15)*.65+t.speed*5);
      const step=Math.min(Math.max(0,dist-7),pace*dt);
      const heading=Math.atan2(dx,dz);
@@ -573,10 +573,17 @@ function drawWorldScene(now,dt){
    if(t.moveAmount>.1)t.facing=Math.atan2(t.x-previousX,t.z-previousZ);
    t.hop+=dt*(t.moveAmount>.1?5:1.5);
    t.attackCooldown-=dt;
-   if(dist<11&&t.attackCooldown<=0&&running&&hp>0){
+   if(running&&hp>0&&!t.attackTime&&dist<11&&t.attackCooldown<=0){
+      t.attackTime=.001;t.attackX=player.x;t.attackZ=player.z;t.attackHit=false;
+   }
+   if(running&&t.attackTime){
+      t.attackTime+=dt;
+      if(t.attackTime>=.38&&!t.attackHit){
+        t.attackHit=true;
+        if(dist<11&&Math.hypot(player.x-t.attackX,player.z-t.attackZ)<5&&hp>0){
      const damage=4+Math.min(8,Math.floor(wave/2));
      hp=Math.max(0,hp-damage);
-     t.attackCooldown=1.35+rand(0,.55);
+     
      setMessage('SLIME ATTACK  -'+damage+' HP',550);
      updateUI();
      if(hp<=0){
@@ -588,10 +595,18 @@ function drawWorldScene(now,dt){
        if(document.pointerLockElement)document.exitPointerLock();
      }
    }
-   const w={x:t.x,z:t.z};
+      }
+      }
+      if(t.attackTime>=.72){t.attackTime=0;t.attackCooldown=1.35+rand(0,.55);}
+   const leap=t.attackTime?Math.max(0,1-Math.abs(t.attackTime-.38)/.22):0;
+   const ax=(t.attackX??t.x)-t.x,az=(t.attackZ??t.z)-t.z;
+   const ad=Math.hypot(ax,az),reach=leap*Math.max(0,ad-3.2)/Math.max(ad,.001);
+   const w={x:t.x+ax*reach,z:t.z+az*reach};
+   if(worldObjectBlocked(w.x,w.z,1)){w.x=t.x;w.z=t.z;}
+   t.sx=null;t.sy=null;
    
    const ground=terrainHeight(w.x,w.z);
-   const targetHeight=ground+.55;
+   const targetHeight=ground+.55+leap*1.25;
    if(terrainBlocksView(w.x,w.z,targetHeight))continue;
 
    const p=project(w.x,w.z,targetHeight);
@@ -661,14 +676,15 @@ function drawWorldScene(now,dt){
 
      // Slime contact shadow stays on the terrain.
      ctx.fillStyle='rgba(0,0,0,.22)';
-     ctx.beginPath();ctx.ellipse(p.x,p.y+s*.025,s*.48,s*.12,0,0,Math.PI*2);ctx.fill();
+     const shadow=project(t.x,t.z,terrainHeight(t.x,t.z)+.55);
+      if(shadow){const ss=slimeSize(shadow);ctx.beginPath();ctx.ellipse(shadow.x,shadow.y+ss*.025,ss*.48,ss*.12,0,0,Math.PI*2);ctx.fill();}
 
      // Animated hop and squash/stretch communicate forward locomotion.
      // The shadow stays grounded while the body lifts off the terrain.
      const moving=t.moveAmount>.1;
      const pulse=Math.sin(t.hop);
      const lift=0; // Slimes slide over terrain rather than bouncing in place.
-     const squash=moving?pulse*.035:Math.sin(t.hop)*.012;
+     const squash=t.attackTime?(t.attackTime<.16?.22*Math.sin(t.attackTime/.16*Math.PI/2):-.14*Math.max(0,1-Math.abs(t.attackTime-.38)/.22)):(moving?pulse*.035:Math.sin(t.hop)*.012);
      const relative=Math.sin(t.facing-player.yaw);
      ctx.translate(p.x+relative*s*.045,p.y+s*.025-lift);
      ctx.rotate(moving?relative*.055:Math.sin(t.hop)*.012);
@@ -942,6 +958,12 @@ function tick(now){
  else{sway.x=Math.sin(now*.0011)*.3;sway.y=Math.cos(now*.001)*.25;recoil*=.7}
 
  drawFX(dt);drawNormalReticle();drawScope();
+  if(running&&hp>0&&hp<30){
+    const alpha=.28+clamp((30-hp)/30,0,1)*.25+(.5+.5*Math.sin(now*.004))*.12;
+    const edge=ctx.createRadialGradient(W/2,H/2,Math.min(W,H)*.22,W/2,H/2,Math.hypot(W,H)*.5);
+    edge.addColorStop(0,'rgba(190,0,0,0)');edge.addColorStop(.55,'rgba(190,0,0,.04)');edge.addColorStop(1,'rgba(220,0,0,'+alpha+')');
+    ctx.fillStyle=edge;ctx.fillRect(0,0,W,H);
+  }
  if(running){
    updateRange();
    const chest=nearestChest();
