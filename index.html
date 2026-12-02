@@ -139,6 +139,7 @@ let player={x:0,z:0,yaw:0,pitch:0,y:0,vy:0,crouch:false};
 let move={x:0,z:0},keys={},lookPointer=null,joyPointer=null;
 let targets=[],particles=[],shotFX=[],visibleCover=[];
 let sway={x:0,y:0},recoil=0,terrainTilt=0,heavyShake=0;
+const SLIME_DETECTION_RANGE=160,SLIME_SHOT_ALERT_RANGE=240;
 const SLIME_TYPES=[
  {name:'GREEN',speed:1,size:1,hp:1,damage:4,range:11,duration:.72,cooldown:1.35,lift:1.25,bonus:0},
  {name:'BLUE',speed:1.4,size:.85,hp:1,damage:3,range:9,duration:.52,cooldown:1.05,lift:.85,bonus:0},
@@ -230,7 +231,7 @@ function startWave(){
    if(!validSlimeSpawn(x,z)){i--;continue}
 
    targets.push({x,z,distance:dist,phase:rand(0,Math.PI*2),speed:rand(.22,.55)+wave*.025,
-     amp:rand(4,12),alive:true,type,hp:SLIME_TYPES[type].hp,attackCooldown:rand(.4,1.5),hop:rand(0,6.28),facing:0,moveAmount:0});
+     amp:rand(4,12),alive:true,type,alerted:false,hp:SLIME_TYPES[type].hp,attackCooldown:rand(.4,1.5),hop:rand(0,6.28),facing:0,moveAmount:0});
  }
  setMessage('WAVE '+wave,850);
 }
@@ -560,8 +561,30 @@ function drawWorldScene(now,dt){
    const stats=SLIME_TYPES[t.type];
    const dx=player.x-t.x,dz=player.z-t.z;
    const dist=Math.hypot(dx,dz);
+   if(running&&!t.alerted&&dist<=SLIME_DETECTION_RANGE*(player.crouch?.5:1)){
+     const eye=terrainHeight(player.x,player.z)+(player.crouch?CROUCH_H:STAND_H)+player.y;
+     const slimeEye=terrainHeight(t.x,t.z)+.55*stats.size;
+     let hidden=false;
+     const lengthSq=dist*dist;
+     if(lengthSq>0){
+       for(const o of coverForNearbyChunks()){
+         const q=((o.x-t.x)*dx+(o.z-t.z)*dz)/lengthSq;
+         if(q<=0||q>=1)continue;
+         const radius=o.type==='tree'?3.8+o.s*1.9:3.3+o.s*2.0;
+         if(Math.hypot(t.x+dx*q-o.x,t.z+dz*q-o.z)<radius){hidden=true;break;}
+       }
+       if(!hidden){
+         const samples=Math.min(18,Math.max(3,Math.ceil(dist/8)));
+         for(let k=1;k<samples;k++){
+           const q=k/samples;
+           if(terrainHeight(t.x+dx*q,t.z+dz*q)>slimeEye+(eye-slimeEye)*q){hidden=true;break;}
+         }
+       }
+     }
+     if(!hidden||dist<=stats.range)t.alerted=true;
+   }
    const previousX=t.x,previousZ=t.z;
-   if(running&&dist>7.5&&!t.attackTime){
+   if(running&&t.alerted&&dist>7.5&&!t.attackTime){
      const pace=(17+Math.min(wave,15)*.65+t.speed*5)*stats.speed;
      const step=Math.min(Math.max(0,dist-7),pace*dt);
      const heading=Math.atan2(dx,dz);
@@ -575,7 +598,7 @@ function drawWorldScene(now,dt){
    t.hop+=dt*(t.moveAmount>.1?5:1.5)*stats.speed;
    if(running){
      t.attackCooldown-=dt;
-     if(hp>0&&!t.attackTime&&dist<stats.range&&t.attackCooldown<=0){
+     if(hp>0&&t.alerted&&!t.attackTime&&dist<stats.range&&t.attackCooldown<=0){
        t.attackTime=.001;t.attackX=player.x;t.attackZ=player.z;t.attackHit=false;
        t.facing=Math.atan2(dx,dz);
      }
@@ -794,7 +817,8 @@ function updateRange(){const t=nearestTarget();ui.range.textContent=t?Math.round
 function shoot(){
  if(!running)return;
  if(ammo<=0){setMessage('OUT OF AMMO',500);return}
- ammo--;shots++;rifleSound();recoil=-15;
+ ammo--;shots++;rifleSound();recoil=-15*(player.crouch?.65:1);
+ for(const t of targets){if(t.alive&&Math.hypot(t.x-player.x,t.z-player.z)<=SLIME_SHOT_ALERT_RANGE)t.alerted=true;}
  const a=aimPoint();let candidate=null,best=Infinity;
  for(const t of targets){if(!t.alive||t.sx==null)continue;const d=Math.hypot(t.sx-a.x,t.sy-a.y);if(d<best){best=d;candidate=t}}
  const dist=candidate?candidate.currentDistance:300,flight=dist/BULLET_SPEED;
@@ -808,7 +832,7 @@ function shoot(){
  const blocked=hit&&coverBlocks(impact.x,impact.y,hit.forward);
  if(blocked){shotFX.push({x:impact.x,y:impact.y,t:performance.now(),hit:false});setMessage('BLOCKED',380);hit=null}
  if(hit){
-   hit.hp--;hits++;
+   hit.alerted=true;hit.hp--;hits++;
    burst(hit.sx,hit.sy-hit.ss*.25,hit.type);shotFX.push({x:impact.x,y:impact.y,t:performance.now(),hit:true});
    if(hit.hp<=0){
      hit.alive=false;const points=100+Math.max(0,Math.round((hit.currentDistance-150)*.6))+wave*10+SLIME_TYPES[hit.type].bonus;score+=points;
@@ -971,8 +995,9 @@ function tick(now){
  ctx.save();if(heavyShake>0){ctx.translate(Math.sin(now*.08)*heavyShake*22,Math.cos(now*.06)*heavyShake*16);}
  drawSky(now);drawHills();drawGroundGrid();drawWorldScene(now,dt);drawAmbient(now);ctx.restore();
 
- if(scoped){sway.x=Math.sin(now*.0013)*1.05+Math.sin(now*.00061)*.65;sway.y=Math.cos(now*.0011)*.9;recoil*=.82}
- else{sway.x=Math.sin(now*.0011)*.3;sway.y=Math.cos(now*.001)*.25;recoil*=.7}
+ const stability=player.crouch?.35:1;
+ if(scoped){sway.x=(Math.sin(now*.0013)*1.05+Math.sin(now*.00061)*.65)*stability;sway.y=Math.cos(now*.0011)*.9*stability;recoil*=.82}
+ else{sway.x=Math.sin(now*.0011)*.3*stability;sway.y=Math.cos(now*.001)*.25*stability;recoil*=.7}
 
  drawFX(dt);drawNormalReticle();drawScope();
   if(running&&hp>0&&hp<30){
